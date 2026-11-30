@@ -39,7 +39,9 @@ class Portal(BaseHTTPRequestHandler):
             return self.send(302, loc=base + "/oxyfi/?pushedFrom=" + urllib.parse.quote(base + "/probe"))
         # --- Icomera ---
         if u.path == "/api/jsonp/user/":
-            return self.jsonp({"authenticated": "1" if Portal.authed else "0", "ip": "10.1.1.2"})
+            if not Portal.authed:
+                return self.send(403)
+            return self.jsonp({"authenticated": "1", "ip": "10.1.1.2"})
         if u.path == "/hotspot/hotspot.cgi":
             assert q.get("method") == "login" and q.get("url") and q.get("onerror"), q
             Portal.authed = True

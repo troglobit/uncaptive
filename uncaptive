@@ -111,8 +111,20 @@ def icomera(portal, base):
     api = base or "https://www.ombord.info"
     p = urllib.parse.urlsplit(portal)
     front = "%s://%s/" % (p.scheme, p.netloc)
-    status = jsonp(api + "/api/jsonp/user/", {})
-    if str(status.get("authenticated")) == "1":
+
+    last = None
+
+    def authenticated():
+        nonlocal last
+        try:
+            last = jsonp(api + "/api/jsonp/user/", {})
+        except RuntimeError as e:
+            last = e
+            debug(str(e))
+            return False
+        return str(last.get("authenticated")) == "1"
+
+    if authenticated():
         log("icomera: already authenticated")
         return True
     q = urllib.parse.urlencode({"method": "login",
@@ -124,11 +136,10 @@ def icomera(portal, base):
         log("icomera: hotspot reported an error: " + loc)
         return False
     for _ in range(5):
-        status = jsonp(api + "/api/jsonp/user/", {})
-        if str(status.get("authenticated")) == "1":
+        if authenticated():
             return True
         time.sleep(1)
-    log("icomera: still not authenticated: %s" % status)
+    log("icomera: login -> %s, still not authenticated: %s" % (st, last))
     return False
 
 
