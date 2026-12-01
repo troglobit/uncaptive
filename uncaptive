@@ -32,7 +32,7 @@ PROBES = [
     "http://detectportal.firefox.com/success.txt",
 ]
 TIMEOUT = 10
-UA = "Mozilla/5.0 (X11; Linux x86_64) uncaptive"
+UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
 verbose = False
 use_syslog = False
@@ -58,10 +58,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(NoRedirect)
 
 
-def fetch(url, follow=True, data=None):
+def fetch(url, follow=True, data=None, referer=None):
     """GET url; return (status, location, body).  Never raises on HTTP errors."""
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA,
-                                                          "Cache-Control": "no-cache"})
+    headers = {"User-Agent": UA, "Accept": "*/*", "Cache-Control": "no-cache"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, data=data, headers=headers)
     debug("GET " + url)
     op = urllib.request.build_opener() if follow else opener
     try:
@@ -91,10 +93,10 @@ def find_portal(probes):
     return None
 
 
-def jsonp(url, params):
+def jsonp(url, params, referer=None):
     """GET a JSONP endpoint with a fixed callback name and return the JSON."""
     q = urllib.parse.urlencode(dict(params, callback="cb"))
-    status, _, body = fetch(url + ("&" if "?" in url else "?") + q)
+    status, _, body = fetch(url + ("&" if "?" in url else "?") + q, referer=referer)
     if status != 200:
         raise RuntimeError("%s -> HTTP %s" % (url, status))
     m = re.search(r'^[^(]*\((.*)\)\s*;?\s*$', body.strip(), re.S)
@@ -117,7 +119,7 @@ def icomera(portal, base):
     def authenticated():
         nonlocal last
         try:
-            last = jsonp(api + "/api/jsonp/user/", {})
+            last = jsonp(api + "/api/jsonp/user/", {}, referer=front)
         except RuntimeError as e:
             last = e
             debug(str(e))
@@ -130,7 +132,7 @@ def icomera(portal, base):
     q = urllib.parse.urlencode({"method": "login",
                                 "url": front + "?success=true",
                                 "onerror": front + "?error=true"})
-    st, loc, _ = fetch(api + "/hotspot/hotspot.cgi?" + q, follow=False)
+    st, loc, _ = fetch(api + "/hotspot/hotspot.cgi?" + q, follow=False, referer=front)
     debug("login -> %s %s" % (st, loc))
     if loc and "error=true" in loc:
         log("icomera: hotspot reported an error: " + loc)
