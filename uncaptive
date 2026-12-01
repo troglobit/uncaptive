@@ -32,6 +32,7 @@ PROBES = [
     "http://detectportal.firefox.com/success.txt",
 ]
 TIMEOUT = 10
+VERSION = "1.0.0"
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
 verbose = False
@@ -307,6 +308,7 @@ def main():
     global verbose, use_syslog
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-V", "--version", action="version", version="%(prog)s " + VERSION)
     ap.add_argument("-s", "--syslog", action="store_true", help="log to syslog (dispatcher mode)")
     ap.add_argument("-p", "--probe", action="append", help="connectivity-check URL(s) to use")
     ap.add_argument("--portal", help="skip probing, use this portal URL")
