@@ -26,8 +26,7 @@ Supported portals:
    - Oxyfi: the JSONP state machine in `oxyfiLogin.js`: node command
      400201 (device data), backend `initiate`, `acceptTerms`,
      `setupRequest`, then the backend-queued node command 400005
-     (login).  Reconstructed from the portal's published JavaScript;
-     not yet verified on a train.
+     (login).  Reconstructed from the portal's published JavaScript.
 4. With `--recheck`, ask NetworkManager to re-run its connectivity
    check so the desktop drops its "sign in" prompt.
 
