@@ -4,6 +4,15 @@ Change Log
 All notable changes to the project are documented in this file.
 
 
+[UNRELEASED][]
+--------------
+
+### Features
+
+- Log in to Aruba Central guest portals that only ask to accept the
+  terms (`*.cloudguest.central.arubanetworks.com`)
+
+
 [v1.0.0][] - 2026-12-01
 -----------------------
 
@@ -23,4 +32,5 @@ browser, so train Wi-Fi works as soon as the laptop connects.
   so the desktop drops its sign-in prompt
 - `make check` runs the tool against a fake of both portals on localhost
 
+[UNRELEASED]: https://github.com/troglobit/captive-portal/compare/v1.0.0...HEAD
 [v1.0.0]: https://github.com/troglobit/captive-portal/releases/tag/v1.0.0
