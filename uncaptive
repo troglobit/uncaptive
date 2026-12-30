@@ -10,9 +10,11 @@ replays the requests the portal's own JavaScript would send.
 Handlers:
   icomera   *.on.icomera.com / ombord.info  (Icomera "CNA" portal)
   oxyfi     *.internet--access.net          (Oxyfi portal)
+  aruba     *.cloudguest.central.arubanetworks.com  (Aruba Central guest portal)
 """
 
 import argparse
+import http.cookiejar
 import json
 import random
 import re
@@ -56,17 +58,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-opener = urllib.request.build_opener(NoRedirect)
+def fetch(url, follow=True, data=None, referer=None, jar=None):
+    """GET url, or POST data to it; return (status, location, body).
 
-
-def fetch(url, follow=True, data=None, referer=None):
-    """GET url; return (status, location, body).  Never raises on HTTP errors."""
+    Cookies are kept in jar, if given.  Never raises on HTTP errors.
+    """
     headers = {"User-Agent": UA, "Accept": "*/*", "Cache-Control": "no-cache"}
     if referer:
         headers["Referer"] = referer
     req = urllib.request.Request(url, data=data, headers=headers)
-    debug("GET " + url)
-    op = urllib.request.build_opener() if follow else opener
+    debug(req.get_method() + " " + url)
+    extra = [] if follow else [NoRedirect]
+    if jar is not None:
+        extra.append(urllib.request.HTTPCookieProcessor(jar))
+    op = urllib.request.build_opener(*extra)
     try:
         with op.open(req, timeout=TIMEOUT) as r:
             return r.status, r.headers.get("Location"), r.read().decode("utf-8", "replace")
@@ -77,6 +82,13 @@ def fetch(url, follow=True, data=None, referer=None):
         return None, None, ""
 
 
+def page_redirect(html):
+    """Return the absolute URL a page's script or meta refresh leads to, or None."""
+    m = re.search(r'(?:url=|href=|location(?:\.href)?\s*=\s*)["\']?(https?://[^"\'\s>]+)',
+                  html, re.I)
+    return m.group(1) if m else None
+
+
 def find_portal(probes):
     """Return the portal URL the network redirects an HTTP probe to, or None."""
     for url in probes:
@@ -85,10 +97,8 @@ def find_portal(probes):
             continue
         if status in (301, 302, 303, 307, 308) and loc:
             return urllib.parse.urljoin(url, loc)
-        m = re.search(r'(?:url=|href=|location(?:\.href)?\s*=\s*)["\']?(https?://[^"\'\s>]+)',
-                      body, re.I)
-        if status == 200 and m:
-            return m.group(1)
+        if status == 200 and page_redirect(body):
+            return page_redirect(body)
         if status in (200, 204):
             return None
     return None
@@ -298,9 +308,78 @@ def oxyfi(portal, base):
         return False
 
 
+# ---------------------------------------------------------- Aruba Central
+
+def aruba(portal, base):
+    """Aruba Central guest portal, the kind that only asks to accept the terms.
+
+    The pages have no form, their script builds it from the JSON object
+    portal_login_page_config.  Accepting the terms gives a one-time user
+    name and password, which the browser then posts to the access point.
+
+    The access point redirects to .../capture, which answers 200 with a
+    "Loading..." page whose script goes on to .../login?capture=...
+    """
+    jar = http.cookiejar.CookieJar()
+    host = urllib.parse.urlsplit(portal).hostname
+
+    def config(url, **kw):
+        """Return the URL of the page with the configuration, and the configuration."""
+        for _ in range(4):
+            status, _, html = fetch(url, jar=jar, **kw)
+            m = re.search(r"\bportal_login_page_config\s*=\s*(?={)", html)
+            if status == 200 and m:
+                return url, json.JSONDecoder().raw_decode(html, m.end())[0]
+            debug("HTTP %s: %r" % (status, html[:1500]))
+            loc = page_redirect(html)
+            if status != 200 or not loc or urllib.parse.urlsplit(loc).hostname != host:
+                break
+            url, kw = loc, {"referer": url}
+        raise RuntimeError("no login configuration in the portal page (HTTP %s)" % status)
+
+    try:
+        portal, cfg = config(portal)
+        page = cfg["page"]
+        if not page.get("allow_anonymous"):
+            raise RuntimeError("portal requires an account")
+        for key in ("anonymous_password_required", "require_sponsor_approval"):
+            if page.get(key):
+                raise RuntimeError("portal is not click-through: " + key)
+        form = {"csrf_token": page["csrf_token"], "capture": cfg["login"]["capture"]}
+        if page.get("require_accept_terms"):
+            form["accept_terms"] = "on"
+        # redirects to the page with the credentials
+        _, cfg = config(urllib.parse.urljoin(portal, page["action"]), referer=portal,
+                        data=urllib.parse.urlencode(form).encode())
+        ap = cfg.get("network_login")
+        if not ap:
+            raise RuntimeError("terms not accepted: %s" % cfg.get("login"))
+        action = urllib.parse.urljoin(portal, ap["action"])
+        form = {"user": ap.get("username") or ap["user"], "password": ap["password"],
+                "cmd": "authenticate", "Login": "Log In",
+                "url": ap.get("continue_url") or ""}
+    except (KeyError, TypeError, ValueError) as e:
+        log("aruba: unexpected login configuration: %r" % e)
+        return False
+    except RuntimeError as e:
+        log("aruba: %s" % e)
+        return False
+
+    status, loc, body = fetch(action, follow=False, referer=portal,
+                              data=urllib.parse.urlencode(form).encode())
+    debug("login -> %s %s %r" % (status, loc, body[:500]))
+    # a refused login is sent back to the portal
+    back = urllib.parse.urlsplit(loc or "").hostname == urllib.parse.urlsplit(portal).hostname
+    if status not in (200, 301, 302, 303, 307) or back:
+        log("aruba: access point refused the login: %s %s" % (status, loc))
+        return False
+    return True
+
+
 HANDLERS = [
     ("icomera", re.compile(r"(^|\.)(on\.icomera\.com|ombord\.info)$"), icomera),
     ("oxyfi", re.compile(r"(^|\.)internet--access\.net$"), oxyfi),
+    ("aruba", re.compile(r"\.cloudguest\.central\.arubanetworks\.com$"), aruba),
 ]
 
 

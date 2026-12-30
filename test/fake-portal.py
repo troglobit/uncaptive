@@ -1,11 +1,31 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
-"""Fake Icomera and Oxyfi portals; runs uncaptive against them."""
+"""Fake Icomera, Oxyfi and Aruba Central portals; runs uncaptive against them."""
 import json, os, subprocess, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "uncaptive")
+
+
+# Aruba Central: trimmed from a real login page, identifiers replaced
+ARUBA_PATH = "/portal/scope.cust-0123/GUEST/"
+ARUBA_CAPTURE = ".eJw1-capture_x.y"
+ARUBA_AP = {"username": "guest&1", "password": "p+w\"d", "method": "POST",
+            "continue_url": "http://example.com/?a=1&b=2"}
+
+
+def aruba_page(network_login, **page):
+    cfg = {"page": dict({"action": "login", "allow_anonymous": True,
+                         "anonymous_password_required": False,
+                         "require_accept_terms": True,
+                         "require_sponsor_approval": False,
+                         "terms_message": "<p>Terms; {really}</p>",
+                         "csrf_token": "csrf-1"}, **page),
+           "login": {"capture": ARUBA_CAPTURE, "signed_out": None, "errors": {}},
+           "network_login": network_login}
+    return ("<html><script>\nvar portal_login_page_config = %s;\n</script>"
+            "<div id=\"app\"></div></html>" % json.dumps(cfg).replace("&", "\\u0026"))
 
 
 class Portal(BaseHTTPRequestHandler):
@@ -16,11 +36,13 @@ class Portal(BaseHTTPRequestHandler):
     def log_message(self, fmt, *a):
         Portal.log_lines.append(fmt % a)
 
-    def send(self, code, body="", ctype="text/html", loc=None):
+    def send(self, code, body="", ctype="text/html", loc=None, cookie=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         if loc:
             self.send_header("Location", loc)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body.encode())
 
@@ -34,6 +56,9 @@ class Portal(BaseHTTPRequestHandler):
         if u.path == "/probe":
             if Portal.authed:
                 return self.send(204)
+            if Portal.mode.startswith("aruba"):
+                return self.send(302, loc=base + ARUBA_PATH + "capture?cmd=login&mac=02%3A00%3A00%3A00%3A00%3A01"
+                                                             "&url=" + urllib.parse.quote(base + "/probe", ""))
             if Portal.mode == "icomera":
                 return self.send(302, loc=base + "/portal/?url=" + urllib.parse.quote(base + "/probe"))
             return self.send(302, loc=base + "/oxyfi/?pushedFrom=" + urllib.parse.quote(base + "/probe"))
@@ -81,6 +106,41 @@ class Portal(BaseHTTPRequestHandler):
             if ev == "setState":
                 return self.jsonp({})
             return self.jsonp({"State": "I1"})
+        # --- Aruba Central ---
+        if u.path == ARUBA_PATH + "capture":
+            # answers 200 and redirects in the page
+            url = base + ARUBA_PATH + "login?capture=" + ARUBA_CAPTURE
+            return self.send(200, '<HTML><HEAD><TITLE>Loading...</TITLE>'
+                                  '<SCRIPT>window.top.location.href = "%s";</SCRIPT>'
+                                  '<META HTTP-EQUIV="Refresh" CONTENT="0; URL=%s"></HEAD></HTML>'
+                                  % (url, url))
+        if u.path == ARUBA_PATH + "login":
+            return self.send(200, aruba_page(False, anonymous_password_required=Portal.mode == "aruba-password"),
+                             cookie="session=s1; HttpOnly; Path=/")
+        if u.path == ARUBA_PATH + "network-login":
+            assert self.headers.get("Cookie") == "session=s1", self.headers
+            return self.send(200, aruba_page(dict(ARUBA_AP, action=base + "/cgi-bin/login")))
+        self.send(404, "nope")
+
+    def do_POST(self):
+        u = urllib.parse.urlsplit(self.path)
+        base = "http://%s" % self.headers["Host"]
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        Portal.log_lines.append("POST %s %s" % (u.path, form))
+        if u.path == ARUBA_PATH + "login":
+            assert not u.query, u.query     # action is relative, drops the query
+            assert self.headers.get("Cookie") == "session=s1", self.headers
+            assert self.headers.get("Referer", "").startswith(base + ARUBA_PATH + "login?capture="), self.headers
+            assert form == {"csrf_token": "csrf-1", "capture": ARUBA_CAPTURE, "accept_terms": "on"}, form
+            return self.send(302, loc=base + ARUBA_PATH + "network-login")
+        if u.path == "/cgi-bin/login":
+            assert form == {"user": ARUBA_AP["username"], "password": ARUBA_AP["password"],
+                            "cmd": "authenticate", "Login": "Log In",
+                            "url": ARUBA_AP["continue_url"]}, form
+            if Portal.mode == "aruba-refused":
+                return self.send(302, loc=base + ARUBA_PATH + "login?errmsg=Authentication%20failed")
+            Portal.authed = True
+            return self.send(302, loc=ARUBA_AP["continue_url"])
         self.send(404, "nope")
 
 
@@ -90,7 +150,7 @@ def run(mode, extra=()):
     t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
     base = "http://127.0.0.1:%d" % srv.server_port
     cmd = [sys.executable, TOOL, "-v", "--retries", "1", "--probe", base + "/probe",
-           "--base", base, "--handler", mode] + list(extra)
+           "--base", base, "--handler", mode.split("-")[0]] + list(extra)
     r = subprocess.run(cmd, capture_output=True, text=True)
     srv.shutdown()
     return r, Portal.authed
@@ -98,9 +158,18 @@ def run(mode, extra=()):
 
 def main():
     fails = 0
-    for mode in ("icomera", "oxyfi"):
+    for mode in ("icomera", "oxyfi", "aruba"):
         r, authed = run(mode)
         ok = r.returncode == 0 and authed
+        print("%-8s rc=%d authed=%s %s" % (mode, r.returncode, authed, "PASS" if ok else "FAIL"))
+        if not ok or "-v" in sys.argv:
+            print(r.stderr); print("\n".join(Portal.log_lines))
+        fails += not ok
+    # not click-through, or refused by the access point: must report failure
+    for mode, msg in (("aruba-password", "anonymous_password_required"),
+                      ("aruba-refused", "access point refused")):
+        r, authed = run(mode)
+        ok = r.returncode == 1 and not authed and msg in r.stderr
         print("%-8s rc=%d authed=%s %s" % (mode, r.returncode, authed, "PASS" if ok else "FAIL"))
         if not ok or "-v" in sys.argv:
             print(r.stderr); print("\n".join(Portal.log_lines))
