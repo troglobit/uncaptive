@@ -58,10 +58,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch(url, follow=True, data=None, referer=None, jar=None):
+def fetch(url, follow=True, data=None, referer=None, jar=None, tries=3):
     """GET url, or POST data to it; return (status, location, body).
 
     Cookies are kept in jar, if given.  Never raises on HTTP errors.
+    Name servers behind a portal can be flaky, so a temporary failure to
+    resolve the host is tried again.
     """
     headers = {"User-Agent": UA, "Accept": "*/*", "Cache-Control": "no-cache"}
     if referer:
@@ -72,14 +74,19 @@ def fetch(url, follow=True, data=None, referer=None, jar=None):
     if jar is not None:
         extra.append(urllib.request.HTTPCookieProcessor(jar))
     op = urllib.request.build_opener(*extra)
-    try:
-        with op.open(req, timeout=TIMEOUT) as r:
-            return r.status, r.headers.get("Location"), r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.headers.get("Location"), e.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, socket.timeout, OSError) as e:
-        debug("error: %s" % e)
-        return None, None, ""
+    while True:
+        tries -= 1
+        try:
+            with op.open(req, timeout=TIMEOUT) as r:
+                return r.status, r.headers.get("Location"), r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Location"), e.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, socket.timeout, OSError) as e:
+            debug("error: %s" % e)
+            why = getattr(e, "reason", None)
+            if tries < 1 or not isinstance(why, socket.gaierror) or why.errno != socket.EAI_AGAIN:
+                return None, None, ""
+        time.sleep(2)
 
 
 def page_redirect(html):
@@ -92,7 +99,7 @@ def page_redirect(html):
 def find_portal(probes):
     """Return the portal URL the network redirects an HTTP probe to, or None."""
     for url in probes:
-        status, loc, body = fetch(url, follow=False)
+        status, loc, body = fetch(url, follow=False, tries=1)
         if status is None:
             continue
         if status in (301, 302, 303, 307, 308) and loc:

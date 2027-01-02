@@ -11,6 +11,7 @@ All notable changes to the project are documented in this file.
 
 - Log in to Aruba Central guest portals that only ask to accept the
   terms (`*.cloudguest.central.arubanetworks.com`)
+- Try again when the portal's host name temporarily fails to resolve
 
 
 [v1.0.0][] - 2026-12-01

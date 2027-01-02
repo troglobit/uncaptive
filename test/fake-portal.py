@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
 """Fake Icomera, Oxyfi and Aruba Central portals; runs uncaptive against them."""
-import json, os, subprocess, sys, threading, urllib.parse
+import importlib.machinery, importlib.util, json, os, socket, subprocess, sys, threading, types, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -156,8 +156,44 @@ def run(mode, extra=()):
     return r, Portal.authed
 
 
+def check_dns():
+    """A temporary failure to resolve a name is tried again, others are not."""
+    loader = importlib.machinery.SourceFileLoader("uncaptive", TOOL)
+    tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("uncaptive", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(tool)
+    tool.time = types.SimpleNamespace(sleep=lambda s: None)
+    Portal.authed = True
+    srv = HTTPServer(("127.0.0.1", 0), Portal)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = "http://portal.test:%d/probe" % srv.server_port
+    resolve, fails = socket.getaddrinfo, 0
+    for name, err, errors, tries, status, calls in (
+            ("flaky", socket.EAI_AGAIN, 2, 3, 204, 3),
+            ("down", socket.EAI_AGAIN, 9, 3, None, 3),
+            ("once", socket.EAI_AGAIN, 9, 1, None, 1),
+            ("unknown", socket.EAI_NONAME, 9, 3, None, 1)):
+        seen = []
+
+        def flaky(host, *a, **kw):
+            seen.append(host)
+            if len(seen) <= errors:
+                raise socket.gaierror(err, "test")
+            return resolve("127.0.0.1", *a, **kw)
+        socket.getaddrinfo = flaky
+        try:
+            got = tool.fetch(url, tries=tries)[0]
+        finally:
+            socket.getaddrinfo = resolve
+        ok = got == status and len(seen) == calls
+        print("dns %-8s status=%s lookups=%d %s" % (name, got, len(seen), "PASS" if ok else "FAIL"))
+        fails += not ok
+    srv.shutdown()
+    return fails
+
+
 def main():
-    fails = 0
+    fails = check_dns()
     for mode in ("icomera", "oxyfi", "aruba"):
         r, authed = run(mode)
         ok = r.returncode == 0 and authed
