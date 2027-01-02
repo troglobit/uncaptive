@@ -13,6 +13,7 @@ Supported portals:
 | `icomera` | `*.on.icomera.com`, `www.ombord.info`      | Tåg i Bergslagen (newer trains)  |
 | `oxyfi`   | `*.internet--access.net`                   | Tåg i Bergslagen (older trains)  |
 | `aruba`   | `*.cloudguest.central.arubanetworks.com`   | Avion Bratislava                 |
+| `smartwifi` | `*.smartwifi.fr`, `wifi.shell.com`       | Shell Free WiFi, Slovakia (not verified yet) |
 
 ## How it works
 
@@ -33,6 +34,11 @@ Supported portals:
      from the reply to the access point.  Only for portals that ask for
      nothing but accepting the terms.  First page captured from a real
      network, the rest reconstructed from the portal's JavaScript.
+   - Smart WiFi (Weblib): `POST` the accepted terms to `/connection`,
+     go to the URL in the JSON reply and submit the form found there to
+     the access point.  Only for portals that ask for nothing but
+     accepting the terms.  First page captured from a real network, the
+     rest reconstructed from the portal's JavaScript.
 4. With `--recheck`, ask NetworkManager to re-run its connectivity
    check so the desktop drops its "sign in" prompt.
 

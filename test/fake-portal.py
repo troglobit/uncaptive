@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
-"""Fake Icomera, Oxyfi and Aruba Central portals; runs uncaptive against them."""
+"""Fake Icomera, Oxyfi, Aruba Central and Smart WiFi portals; runs uncaptive against them."""
 import importlib.machinery, importlib.util, json, os, socket, subprocess, sys, threading, types, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -26,6 +26,24 @@ def aruba_page(network_login, **page):
            "network_login": network_login}
     return ("<html><script>\nvar portal_login_page_config = %s;\n</script>"
             "<div id=\"app\"></div></html>" % json.dumps(cfg).replace("&", "\\u0026"))
+
+
+# Smart WiFi: trimmed from a real login page, identifiers replaced.  The page
+# with the form was not captured, it is made up from what the script expects.
+SMART_QUERY = "nasid=1&hardware=fortinet&post=BASE/fgtauth&magic=0123abcd&ssid=Free WiFi&apname=AP4"
+SMART_PAGES = {
+    "smartwifi": """<html><body class="language-sk"><div class="sw-page loginClickAndGo">
+        <div class="sw-button sw-click-and-go sw-custom material-shadow"><p>Pripojte sa</p></div>
+        <input id="eula-checkbox" type="checkbox"/></div></body></html>""",
+    "smartwifi-back": """<html><div class="sw-page sw-welcome-back"><div class="sw-wifi-loader"></div>
+        <input id="eula-checkbox" type="checkbox" checked/></div></html>""",
+    "smartwifi-form": """<html><div class="sw-page" id="formPage"><form><input name="email"></form></div></html>""",
+}
+SMART_PAGES["smartwifi-refused"] = SMART_PAGES["smartwifi"]
+SMART_FORM = """<html><form name="search"><input name="q"></form><div class="sw-redirect-page">
+    <form name="fortinet-form" method="POST" action="BASE/fgtauth"><input type="hidden" name="magic" value="0123abcd">
+    <input type="hidden" name="username" value="guest&amp;1"><input type="hidden" name="password" value="p+w">
+    <input type="submit" name="go" value="Go"></form></div></html>"""
 
 
 class Portal(BaseHTTPRequestHandler):
@@ -59,6 +77,9 @@ class Portal(BaseHTTPRequestHandler):
             if Portal.mode.startswith("aruba"):
                 return self.send(302, loc=base + ARUBA_PATH + "capture?cmd=login&mac=02%3A00%3A00%3A00%3A00%3A01"
                                                              "&url=" + urllib.parse.quote(base + "/probe", ""))
+            if Portal.mode.startswith("smartwifi"):
+                return self.send(200, '<html><body><script language="JavaScript">window.location="%s/fgtauth?0123abcd";'
+                                      '</script></body></html>' % base)
             if Portal.mode == "icomera":
                 return self.send(302, loc=base + "/portal/?url=" + urllib.parse.quote(base + "/probe"))
             return self.send(302, loc=base + "/oxyfi/?pushedFrom=" + urllib.parse.quote(base + "/probe"))
@@ -120,6 +141,17 @@ class Portal(BaseHTTPRequestHandler):
         if u.path == ARUBA_PATH + "network-login":
             assert self.headers.get("Cookie") == "session=s1", self.headers
             return self.send(200, aruba_page(dict(ARUBA_AP, action=base + "/cgi-bin/login")))
+        # --- Smart WiFi ---
+        if u.path == "/fgtauth":
+            return self.send(200, '<html><body><script language="JavaScript">window.location="%s/smart?%s";'
+                                  '</script></body></html>' % (base, SMART_QUERY.replace("BASE", base)))
+        if u.path == "/smart":
+            assert q["ssid"] == "Free WiFi" and q["apname"] == "AP4", q
+            return self.send(302, loc="/portal/1", cookie="smartwifisession=s1; Path=/")
+        if u.path in ("/portal/1", "/redirect"):
+            assert self.headers.get("Cookie") == "smartwifisession=s1", self.headers
+            page = SMART_FORM if u.path == "/redirect" else SMART_PAGES[Portal.mode]
+            return self.send(200, page.replace("BASE", base))
         self.send(404, "nope")
 
     def do_POST(self):
@@ -141,6 +173,15 @@ class Portal(BaseHTTPRequestHandler):
                 return self.send(302, loc=base + ARUBA_PATH + "login?errmsg=Authentication%20failed")
             Portal.authed = True
             return self.send(302, loc=ARUBA_AP["continue_url"])
+        if u.path == "/connection":
+            assert self.headers.get("Cookie") == "smartwifisession=s1", self.headers
+            assert form == ({"agreement": "true", "connection": "welcomeback"} if Portal.mode == "smartwifi-back" else
+                            {"agreement": "true", "connection": "clickandgo", "critizrAgreement": "false"}), form
+            return self.send(200, json.dumps({"url": "/redirect"}), "application/json")
+        if u.path == "/fgtauth":
+            assert form == {"magic": "0123abcd", "username": "guest&1", "password": "p+w"}, form
+            Portal.authed = Portal.mode != "smartwifi-refused"
+            return self.send(302, loc="http://example.com/")
         self.send(404, "nope")
 
 
@@ -194,7 +235,7 @@ def check_dns():
 
 def main():
     fails = check_dns()
-    for mode in ("icomera", "oxyfi", "aruba"):
+    for mode in ("icomera", "oxyfi", "aruba", "smartwifi", "smartwifi-back"):
         r, authed = run(mode)
         ok = r.returncode == 0 and authed
         print("%-8s rc=%d authed=%s %s" % (mode, r.returncode, authed, "PASS" if ok else "FAIL"))
@@ -203,7 +244,9 @@ def main():
         fails += not ok
     # not click-through, or refused by the access point: must report failure
     for mode, msg in (("aruba-password", "anonymous_password_required"),
-                      ("aruba-refused", "access point refused")):
+                      ("aruba-refused", "access point refused"),
+                      ("smartwifi-form", "not click-through"),
+                      ("smartwifi-refused", "still offline")):
         r, authed = run(mode)
         ok = r.returncode == 1 and not authed and msg in r.stderr
         print("%-8s rc=%d authed=%s %s" % (mode, r.returncode, authed, "PASS" if ok else "FAIL"))

@@ -11,6 +11,8 @@ All notable changes to the project are documented in this file.
 
 - Log in to Aruba Central guest portals that only ask to accept the
   terms (`*.cloudguest.central.arubanetworks.com`)
+- Log in to Weblib Smart WiFi portals that only ask to accept the terms
+  (`*.smartwifi.fr`, `wifi.shell.com`), not verified on a real network yet
 - Try again when the portal's host name temporarily fails to resolve
 
 

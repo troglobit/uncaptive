@@ -11,9 +11,11 @@ Handlers:
   icomera   *.on.icomera.com / ombord.info  (Icomera "CNA" portal)
   oxyfi     *.internet--access.net          (Oxyfi portal)
   aruba     *.cloudguest.central.arubanetworks.com  (Aruba Central guest portal)
+  smartwifi *.smartwifi.fr / wifi.shell.com (Weblib Smart WiFi portal)
 """
 
 import argparse
+import html.parser
 import http.cookiejar
 import json
 import random
@@ -39,6 +41,7 @@ UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
 verbose = False
 use_syslog = False
+probes = PROBES
 
 
 def log(msg):
@@ -58,7 +61,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch(url, follow=True, data=None, referer=None, jar=None, tries=3):
+def fetch(url, follow=True, data=None, referer=None, jar=None, tries=3, ajax=False):
     """GET url, or POST data to it; return (status, location, body).
 
     Cookies are kept in jar, if given.  Never raises on HTTP errors.
@@ -68,6 +71,8 @@ def fetch(url, follow=True, data=None, referer=None, jar=None, tries=3):
     headers = {"User-Agent": UA, "Accept": "*/*", "Cache-Control": "no-cache"}
     if referer:
         headers["Referer"] = referer
+    if ajax:
+        headers["X-Requested-With"] = "XMLHttpRequest"
     req = urllib.request.Request(url, data=data, headers=headers)
     debug(req.get_method() + " " + url)
     extra = [] if follow else [NoRedirect]
@@ -109,6 +114,15 @@ def find_portal(probes):
         if status in (200, 204):
             return None
     return None
+
+
+def online():
+    """True when a connectivity check gets through."""
+    for url in probes:
+        status, _, body = fetch(url, follow=False, tries=1)
+        if status is not None:
+            return status in (200, 204) and not page_redirect(body)
+    return False
 
 
 def jsonp(url, params, referer=None):
@@ -383,15 +397,103 @@ def aruba(portal, base):
     return True
 
 
+# ------------------------------------------------------ Weblib Smart WiFi
+
+class AccessPointForm(html.parser.HTMLParser):
+    """The form that the portal's script submits to the access point as it is."""
+    def __init__(self, page):
+        super().__init__()
+        self.form, self.inside, self.fields = None, False, []
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if tag == "form" and self.form is None and re.match(r"(?!ubiquity)\w+-form$", a.get("name", "")):
+            self.form, self.inside = a, True
+        elif tag == "input" and self.inside and a.get("name") and "disabled" not in a:
+            if a.get("type", "").lower() not in ("submit", "button", "image", "reset"):
+                self.fields.append((a["name"], a.get("value", "")))
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.inside = False
+
+
+def smartwifi(portal, base):
+    """Weblib Smart WiFi, the kind that only asks to accept the terms.
+
+    The access point (Fortinet) sends us to the portal by script.  The
+    Connect button there is a <div>: its script posts the accepted terms
+    and goes to the URL in the reply, a page with a form for the access
+    point that submits itself.
+    """
+    jar = http.cookiejar.CookieJar()
+
+    def visit(url, referer=None):
+        """Follow redirects, also by script; return the last URL and its page."""
+        for _ in range(10):
+            status, loc, page = fetch(url, follow=False, referer=referer, jar=jar)
+            if status == 200:
+                m = re.search(r"""\blocation(?:\.href)?\s*=\s*(["'])(https?://.*?)\1""", page)
+                loc = m and m.group(2)
+                if not loc or AccessPointForm(page).form:
+                    return url, page
+            elif status not in (301, 302, 303, 307, 308) or not loc:
+                raise RuntimeError("%s -> HTTP %s" % (url.split("?")[0], status))
+            # the SSID in the URL may have spaces
+            url, referer = urllib.parse.urljoin(url, urllib.parse.quote(loc, safe="%/:?#[]@!$&'()*+,;=~")), url
+        raise RuntimeError("too many redirects")
+
+    try:
+        url, page = visit(portal)
+        if re.search(r"""class=["'][^"']*\bsw-click-and-go\b""", page):
+            form = {"agreement": "true", "connection": "clickandgo", "critizrAgreement": "false"}
+        elif "sw-welcome-back" in page and "sw-wifi-loader" in page:    # been here before
+            form = {"agreement": "true", "connection": "welcomeback"}
+        else:
+            debug("%r" % page[-3000:])
+            raise RuntimeError("portal is not click-through")
+        status, _, reply = fetch(urllib.parse.urljoin(url, "/connection"), follow=False, referer=url,
+                                 jar=jar, ajax=True, data=urllib.parse.urlencode(form).encode())
+        debug("connection -> %s %r" % (status, reply[:500]))
+        url, page = visit(urllib.parse.urljoin(url, json.loads(reply)["url"]), referer=url)
+        ap = AccessPointForm(page)
+        if ap.form is None:
+            debug("%r" % page[-3000:])
+            raise RuntimeError("no form for the access point")
+    except (KeyError, TypeError, ValueError) as e:
+        log("smartwifi: unexpected reply to the accepted terms: %r" % e)
+        return False
+    except RuntimeError as e:
+        log("smartwifi: %s" % e)
+        return False
+
+    action, data = urllib.parse.urljoin(url, ap.form.get("action", "")), urllib.parse.urlencode(ap.fields)
+    if ap.form.get("method", "").lower() == "post":
+        status, loc, body = fetch(action, follow=False, referer=url, data=data.encode())
+    else:
+        status, loc, body = fetch(action.split("?")[0] + "?" + data, follow=False, referer=url)
+    debug("login -> %s %s %r" % (status, loc, body[:500]))
+    for attempt in range(4):
+        if attempt:
+            time.sleep(2)
+        if online():
+            return True
+    log("smartwifi: still offline after the login: %s %s" % (status, loc))
+    return False
+
+
 HANDLERS = [
     ("icomera", re.compile(r"(^|\.)(on\.icomera\.com|ombord\.info)$"), icomera),
     ("oxyfi", re.compile(r"(^|\.)internet--access\.net$"), oxyfi),
     ("aruba", re.compile(r"\.cloudguest\.central\.arubanetworks\.com$"), aruba),
+    ("smartwifi", re.compile(r"(^|\.)smartwifi\.fr$|^wifi\.shell\.com$"), smartwifi),
 ]
 
 
 def main():
-    global verbose, use_syslog
+    global verbose, use_syslog, probes
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-V", "--version", action="version", version="%(prog)s " + VERSION)
@@ -406,13 +508,14 @@ def main():
                     help="ask NetworkManager to re-run its connectivity check afterwards")
     args = ap.parse_args()
     verbose, use_syslog = args.verbose, args.syslog
+    probes = args.probe or PROBES
     if use_syslog:
         syslog.openlog("uncaptive")
 
     portal = args.portal
     for attempt in range(args.retries):
         if portal is None:
-            portal = find_portal(args.probe or PROBES)
+            portal = find_portal(probes)
         if portal:
             break
         if attempt + 1 < args.retries:
