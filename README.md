@@ -12,6 +12,8 @@ Supported portals:
 |-----------|-------------------------------------------|----------------------------------|
 | `icomera` | `*.on.icomera.com`, `www.ombord.info`      | Tåg i Bergslagen (newer trains)  |
 | `oxyfi`   | `*.internet--access.net`                   | Tåg i Bergslagen (older trains)  |
+| `aruba`   | `*.cloudguest.central.arubanetworks.com`   | Avion Bratislava                 |
+| `smartwifi` | `*.smartwifi.fr`, `wifi.shell.com`       | Shell Free WiFi, Slovakia (not verified yet) |
 
 ## How it works
 
@@ -27,6 +29,16 @@ Supported portals:
      400201 (device data), backend `initiate`, `acceptTerms`,
      `setupRequest`, then the backend-queued node command 400005
      (login).  Reconstructed from the portal's published JavaScript.
+   - Aruba Central: read the JSON configuration in the portal page,
+     `POST` the accepted terms, then `POST` the one-time credentials
+     from the reply to the access point.  Only for portals that ask for
+     nothing but accepting the terms.  First page captured from a real
+     network, the rest reconstructed from the portal's JavaScript.
+   - Smart WiFi (Weblib): `POST` the accepted terms to `/connection`,
+     go to the URL in the JSON reply and submit the form found there to
+     the access point.  Only for portals that ask for nothing but
+     accepting the terms.  First page captured from a real network, the
+     rest reconstructed from the portal's JavaScript.
 4. With `--recheck`, ask NetworkManager to re-run its connectivity
    check so the desktop drops its "sign in" prompt.
 
@@ -53,7 +65,7 @@ Exit status: 0 logged in or no portal, 1 login failed, 2 unknown portal.
 
     make check
 
-`test/fake-portal.py` emulates both portals on localhost and runs the
+`test/fake-portal.py` emulates the portals on localhost and runs the
 tool against them.
 
 ## Adding a portal
